@@ -69,8 +69,8 @@ Create an account or reset its password from `backend/`. You type the password a
 
 ```bash
 python manage_accounts.py list
-python manage_accounts.py set-admin   admin@vault.com
-python manage_accounts.py set-auditor auditor@vault.com
+python manage_accounts.py set-admin   
+python manage_accounts.py set-auditor 
 # against the production database:
 python manage_accounts.py set-admin admin@vault.com --env-file .env.tidb
 ```
