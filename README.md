@@ -44,7 +44,7 @@ React (Netlify)  ──HTTPS──▶  FastAPI (Render)  ──TLS──▶  TiD
 cd backend
 pip install -r requirements.txt
 cp env.example .env          # fill in your MySQL password and generate SECRET_KEY
-python init_db.py            # creates both databases, tables and seed accounts
+python init_db.py            # creates both databases and tables; asks for admin/auditor passwords
 python main.py               # API on http://127.0.0.1:8000  (docs at /docs)
 ```
 
@@ -56,6 +56,26 @@ npm run dev                  # http://localhost:5173
 ```
 
 Upgrading an existing database from an older version? Run `python backend/migrate_security_fixes.py` once.
+
+## Admin & Auditor Accounts (developer-provisioned)
+
+Privileged accounts are **only** created by the developer, never through the app:
+
+- **Register** on the website always creates a normal user.
+- The API **refuses to grant** the admin or auditor role, even to an admin, so a stolen admin session can't create new privileged accounts.
+- There are **no default passwords** in the code.
+
+Create an account or reset its password from `backend/`. You type the password at a hidden prompt; it is never printed or saved:
+
+```bash
+python manage_accounts.py list
+python manage_accounts.py set-admin   admin@vault.com
+python manage_accounts.py set-auditor auditor@vault.com
+# against the production database:
+python manage_accounts.py set-admin admin@vault.com --env-file .env.tidb
+```
+
+Share these credentials only through a secure channel (e.g. a password manager share), never in chat or email.
 
 ## Deployment
 

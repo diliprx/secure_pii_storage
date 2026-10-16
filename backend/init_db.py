@@ -14,9 +14,18 @@ load_dotenv()
 
 from db.session import SERVER_URL, MYSQL_DATABASE_PII, MYSQL_DATABASE_KEYS, mysql_connect_args
 
-# Seed accounts. Override the passwords via env for any non-local deployment.
-ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "Admin123!")
-AUDITOR_PASSWORD = os.getenv("DEFAULT_AUDITOR_PASSWORD", "Audit123!")
+# Privileged accounts are provisioned only by the developer. There are no built-in
+# default passwords: take them from the environment, or ask at a hidden prompt.
+def _seed_password(env_var: str, label: str):
+    value = os.getenv(env_var)
+    if value:
+        return value
+    if not sys.stdin.isatty():
+        print(f"[SKIP] {env_var} not set and no terminal to ask - not creating the {label} account. "
+              f"Use manage_accounts.py later.")
+        return None
+    import getpass
+    return getpass.getpass(f"Password for the new {label} account (hidden): ") or None
 
 
 def create_databases():
@@ -61,11 +70,12 @@ def create_default_admin():
     try:
         # Check if admin exists
         admin = db.query(User).filter(User.email == "admin@vault.com").first()
-        if not admin:
+        admin_password = None if admin else _seed_password("DEFAULT_ADMIN_PASSWORD", "admin")
+        if not admin and admin_password:
             admin = User(
                 email="admin@vault.com",
                 username="Admin User",
-                hashed_password=get_password_hash(ADMIN_PASSWORD),
+                hashed_password=get_password_hash(admin_password),
                 role=UserRole.ADMIN,
                 is_active=True
             )
@@ -74,11 +84,12 @@ def create_default_admin():
             print("[OK] Default admin user created: admin@vault.com (password from DEFAULT_ADMIN_PASSWORD)")
         # Check if auditor exists
         auditor = db.query(User).filter(User.email == "auditor@vault.com").first()
-        if not auditor:
+        auditor_password = None if auditor else _seed_password("DEFAULT_AUDITOR_PASSWORD", "auditor")
+        if not auditor and auditor_password:
             auditor = User(
                 email="auditor@vault.com",
                 username="Security Auditor",
-                hashed_password=get_password_hash(AUDITOR_PASSWORD),
+                hashed_password=get_password_hash(auditor_password),
                 role=UserRole.AUDITOR,
                 is_active=True
             )

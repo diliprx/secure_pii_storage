@@ -307,13 +307,6 @@ export const adminAPI = {
     return response.data.users || [];
   },
 
-  updateUserRole: async (userId: number, role: string) => {
-    const response = await api.put(`/api/admin/users/${userId}/role`, null, {
-      params: { role },
-    });
-    return response.data;
-  },
-
   deleteUser: async (userId: number) => {
     const response = await api.delete(`/api/admin/users/${userId}`);
     return response.data;

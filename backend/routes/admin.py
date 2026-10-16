@@ -184,6 +184,14 @@ async def update_user_role(
                 detail="Invalid role"
             )
         
+        # Privileged roles are provisioned only by the developer (backend/manage_accounts.py),
+        # never through the API - so a compromised admin session can't mint new admins/auditors
+        if new_role != UserRole.USER:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admin and auditor roles can only be assigned by the developer"
+            )
+
         # Prevent the last active admin from demoting themselves and locking everyone out
         if user_id == admin_user.id and new_role != UserRole.ADMIN:
             other_admins = db.query(func.count(User.id)).filter(

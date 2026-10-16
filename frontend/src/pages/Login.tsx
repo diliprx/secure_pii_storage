@@ -400,12 +400,6 @@ export const Login: React.FC = () => {
             {!isRegisterMode && (
               <div className="mt-4 pt-4 border-t border-border flex flex-col items-center gap-3">
                 <SecurityDemoModal />
-                {/* Default seed credentials: local development only, never shown in a production build */}
-                {import.meta.env.DEV && (
-                  <p className="text-[10px] text-muted-foreground text-center">
-                    Dev seed login: <span className="font-mono">admin@vault.com / Admin123!</span>
-                  </p>
-                )}
               </div>
             )}
           </div>
