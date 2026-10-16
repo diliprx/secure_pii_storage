@@ -54,6 +54,15 @@ const getEventTypeBadge = (eventType: string) => {
   );
 };
 
+interface RawAuditLog {
+  id: string | number;
+  email: string;
+  event_type?: string;
+  success?: boolean;
+  description?: string;
+  timestamp: string;
+}
+
 export const AuditLogs: React.FC = () => {
   const { hasRole } = useAuth();
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -67,7 +76,7 @@ export const AuditLogs: React.FC = () => {
       try {
         const data = await adminAPI.getAuditLogs();
         // Map backend data to frontend log format
-        setLogs(data.map((log: any): AuditLogEntry => ({
+        setLogs(data.map((log: RawAuditLog): AuditLogEntry => ({
           id: log.id.toString(),
           eventType: log.event_type || (log.success ? 'LOGIN_SUCCESS' : 'LOGIN_FAILED'),
           user: log.email,

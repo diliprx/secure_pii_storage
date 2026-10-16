@@ -11,6 +11,36 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
+import { getApiErrorMessage } from '@/lib/api';
+import { piiStore } from '@/stores/piiStore';
+
+interface PrivacyStats {
+  piiCount: number;
+  fileCount: number;
+  totalFileSize: number;
+  expiringCount: number;
+  auditCount: number;
+  defaultRetention: string;
+}
+
+interface DeletionReq {
+  exists: boolean;
+  id?: number;
+  reason?: string;
+  status?: 'pending' | 'approved' | 'rejected' | 'completed';
+  created_at?: string;
+}
 
 export const Privacy: React.FC = () => {
   const { hasRole, isLoading: authLoading } = useAuth();
@@ -25,20 +55,7 @@ export const Privacy: React.FC = () => {
   });
 
   const [deletionRequest, setDeletionRequest] = useState<DeletionReq | null>(null);
-
-interface PrivacyStats {
-  piiCount: number;
-  fileCount: number;
-  totalFileSize: number;
-  expiringCount: number;
-  auditCount: number;
-  defaultRetention: string;
-}
-
-interface DeletionReq {
-  exists: boolean;
-  [key: string]: any;
-}
+  const [isConfirmingDeletion, setIsConfirmingDeletion] = useState(false);
   const [isDeletionModalOpen, setIsDeletionModalOpen] = useState(false);
   const [deletionReason, setDeletionReason] = useState("");
 
@@ -126,14 +143,20 @@ interface DeletionReq {
   };
 
   const handleConfirmDeletion = async () => {
+    setIsConfirmingDeletion(true);
     try {
       await vaultAPI.confirmDeletionRequest();
       toast.success('Account data deleted successfully.');
       setDeletionRequest(null);
-      window.location.reload();
+      // The account is deactivated server-side, so the current session is no longer valid
+      piiStore.reset();
+      localStorage.removeItem('access_token');
+      localStorage.removeItem('user');
+      window.location.href = '/login';
     } catch (error) {
-      toast.error('Failed to delete data');
+      toast.error('Failed to delete data', { description: getApiErrorMessage(error) });
       console.error(error);
+      setIsConfirmingDeletion(false);
     }
   };
 
@@ -197,14 +220,14 @@ interface DeletionReq {
             <div className="flex items-center justify-between py-3 border-b border-border">
               <div>
                 <p className="font-medium text-foreground">Default Retention</p>
-                <p className="text-sm text-muted-foreground">How long to keep records</p>
+                <p className="text-sm text-muted-foreground">Records without an expiry date</p>
               </div>
-              <Badge>{stats.defaultRetention}</Badge>
+              <Badge>Kept until you delete them</Badge>
             </div>
             <div className="flex items-center justify-between py-3 border-b border-border">
               <div>
                 <p className="font-medium text-foreground">Expiry Notifications</p>
-                <p className="text-sm text-muted-foreground">Alert before auto-deletion</p>
+                <p className="text-sm text-muted-foreground">Alert 7 days before a record's key is destroyed</p>
               </div>
               <Badge variant="outline" className="border-secure text-secure">Enabled</Badge>
             </div>
@@ -226,7 +249,7 @@ interface DeletionReq {
               Download Encrypted Backup
             </CardTitle>
             <CardDescription>
-              Export your data for personal storage or migration
+              Export your records in their encrypted form
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -236,8 +259,9 @@ interface DeletionReq {
                 <div>
                   <p className="text-sm font-medium text-foreground">Encrypted Export</p>
                   <p className="text-sm text-muted-foreground mt-1">
-                    Your backup will be encrypted with your master password.
-                    Store it securely - we cannot recover lost backups.
+                    The backup contains your records exactly as stored: encrypted, with no keys included.
+                    It can only be decrypted by this vault while those records' keys still exist, so
+                    it is not a standalone copy of your plaintext data. Files are not included.
                   </p>
                 </div>
               </div>
@@ -247,9 +271,6 @@ interface DeletionReq {
                 <Download className="w-4 h-4" />
                 Download Backup
               </Button>
-              <span className="text-sm text-muted-foreground">
-                Last backup: Never
-              </span>
             </div>
           </CardContent>
         </Card>
@@ -285,9 +306,32 @@ interface DeletionReq {
                 {deletionRequest.status === 'approved' && (
                   <div className="mt-4">
                     <p className="text-sm mb-3 text-destructive font-medium">Your request has been approved. Please confirm to erase all data permanently.</p>
-                    <Button variant="destructive" onClick={handleConfirmDeletion} className="gap-2">
-                      Confirm Full Deletion
-                    </Button>
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button variant="destructive" className="gap-2" disabled={isConfirmingDeletion}>
+                          Confirm Full Deletion
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>Erase all your data?</AlertDialogTitle>
+                          <AlertDialogDescription>
+                            Every PII record and file you have stored will be permanently destroyed
+                            (their encryption keys are deleted), and your account will be deactivated.
+                            You will be signed out immediately. This cannot be undone.
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Cancel</AlertDialogCancel>
+                          <AlertDialogAction
+                            onClick={handleConfirmDeletion}
+                            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                          >
+                            Yes, erase everything
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
                   </div>
                 )}
                 {deletionRequest.status === 'pending' && (

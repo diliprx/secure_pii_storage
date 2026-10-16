@@ -8,8 +8,44 @@ import { jwtDecode } from 'jwt-decode';
 // API base URL — override via VITE_API_URL (.env.local for dev, Vercel/Render for prod)
 const API_BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 
-// Log the API URL to help debugging hosting issues
-console.log('API Base URL:', API_BASE_URL);
+// Log the API URL in development only, to help debug local setup
+if (import.meta.env.DEV) {
+  console.debug('API Base URL:', API_BASE_URL);
+}
+
+// Upload limit enforced by the backend (keep in sync with MAX_UPLOAD_SIZE in routes/vault.py)
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+// 403 details that mean the session itself is no longer usable
+const SESSION_ENDING_403 = ['User account is inactive', 'User account is locked'];
+
+const clearSessionAndRedirect = () => {
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('user');
+  // Full navigation also wipes all in-memory state (including the PII cache)
+  window.location.href = '/login';
+};
+
+/** Turn an API error into a message that is safe and useful to show the user. */
+export const getApiErrorMessage = (error: unknown, fallback = 'Something went wrong. Please try again.'): string => {
+  const apiError = error as AxiosError<{ detail?: unknown }> & { message?: string };
+  const status = apiError?.response?.status;
+  const detail = apiError?.response?.data?.detail;
+
+  if (status === 429) {
+    return 'Too many attempts. Please wait a minute and try again.';
+  }
+  if (status === 413) {
+    return 'File is too large. The maximum size is 10 MB.';
+  }
+  if (typeof detail === 'string' && detail) {
+    return detail;
+  }
+  if (!apiError?.response && apiError?.message) {
+    return apiError.message; // Network error message from the interceptor
+  }
+  return fallback;
+};
 
 
 interface DecodedToken {
@@ -57,13 +93,23 @@ api.interceptors.response.use(
 
     }
 
+    const onLoginPage = window.location.pathname.includes('/login');
+    const detail = (error.response?.data as { detail?: unknown } | undefined)?.detail;
+
     // Only redirect on 401 if we're not already on login page
-    if (error.response?.status === 401 && !window.location.pathname.includes('/login')) {
+    if (error.response?.status === 401 && !onLoginPage) {
       console.error('API 401 Unauthorized - Token may be expired or invalid');
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('user');
-      // Force redirect to login page since AuthContext won't know about this change immediately
-      window.location.href = '/login';
+      clearSessionAndRedirect();
+    }
+
+    // A deactivated/locked account can't recover in-session, so end it
+    if (
+      error.response?.status === 403 &&
+      !onLoginPage &&
+      typeof detail === 'string' &&
+      SESSION_ENDING_403.includes(detail)
+    ) {
+      clearSessionAndRedirect();
     }
     // Log other errors for debugging
     if (error.response?.status && error.response.status !== 401) {

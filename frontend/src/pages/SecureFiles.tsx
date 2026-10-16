@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { Navigate } from 'react-router-dom';
-import { vaultAPI } from '@/lib/api';
-import { FileText, Upload, Download, Trash2, Lock, File, Image, FileType } from 'lucide-react';
+import { vaultAPI, getApiErrorMessage, MAX_UPLOAD_BYTES } from '@/lib/api';
+import { FileText, Upload, Download, Trash2, Lock, File, Image, FileType, Loader2 } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -14,6 +14,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
@@ -42,19 +53,28 @@ const getFileIcon = (type: string) => {
   return File;
 };
 
+/** Short label for a MIME type, safe for malformed or missing values */
+const getFileTypeLabel = (type: string | undefined): string => {
+  const subtype = (type || '').split('/')[1];
+  return (subtype || type || 'FILE').toUpperCase();
+};
+
+const formatFileSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 export const SecureFiles: React.FC = () => {
   const { hasRole, isLoading: authLoading } = useAuth();
+  const isRegularUser = !authLoading && hasRole(['user']);
 
   const [files, setFiles] = useState<SecureFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    loadFiles();
-  }, []);
-
-  const loadFiles = async () => {
+  const loadFiles = useCallback(async () => {
     try {
       setLoading(true);
       const data = await vaultAPI.listFiles();
@@ -64,17 +84,66 @@ export const SecureFiles: React.FC = () => {
         name: f.name,
         type: f.type,
         size: formatFileSize(f.size),
-        uploadedAt: new Date(f.uploadedAt).toISOString().split('T')[0],
+        uploadedAt: new Date(f.uploadedAt).toLocaleDateString('en-IN'),
         encrypted: true
       }));
       setFiles(formattedFiles);
     } catch (error) {
       console.error('Failed to load files:', error);
-      toast.error('Failed to load files');
+      toast.error('Failed to load files', { description: getApiErrorMessage(error) });
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (isRegularUser) {
+      loadFiles();
+    }
+  }, [isRegularUser, loadFiles]);
+
+  const processFiles = useCallback(async (fileList: File[]) => {
+    if (fileList.length === 0) return;
+
+    // Reject oversized files up front instead of waiting for the server's 413
+    const tooLarge = fileList.filter(f => f.size > MAX_UPLOAD_BYTES);
+    const toUpload = fileList.filter(f => f.size <= MAX_UPLOAD_BYTES);
+    if (tooLarge.length > 0) {
+      toast.error(`${tooLarge.length} file(s) exceed the 10 MB limit`, {
+        description: tooLarge.map(f => f.name).join(', '),
+      });
+    }
+    if (toUpload.length === 0) return;
+
+    const toastId = toast.loading(`Uploading ${toUpload.length} file(s) for encryption...`);
+
+    let successCount = 0;
+    const failures: string[] = [];
+
+    for (const file of toUpload) {
+      try {
+        await vaultAPI.uploadFile(file);
+        successCount++;
+      } catch (error) {
+        console.error(`Failed to upload ${file.name}:`, error);
+        failures.push(`${file.name}: ${getApiErrorMessage(error, 'upload failed')}`);
+      }
+    }
+
+    if (successCount > 0) {
+      toast.success(`Uploaded and encrypted ${successCount} file(s)`, {
+        id: toastId,
+      });
+      loadFiles(); // Reload list
+    }
+
+    if (failures.length > 0) {
+      toast.error(`Failed to upload ${failures.length} file(s)`, {
+        id: successCount === 0 ? toastId : undefined,
+        description: failures.join('\n'),
+      });
+    }
+  }, [loadFiles]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -92,7 +161,7 @@ export const SecureFiles: React.FC = () => {
 
     const droppedFiles = Array.from(e.dataTransfer.files);
     processFiles(droppedFiles);
-  }, []);
+  }, [processFiles]);
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
@@ -101,55 +170,12 @@ export const SecureFiles: React.FC = () => {
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
-  }, []);
+  }, [processFiles]);
 
   // Redirect auditors
   if (!authLoading && hasRole(['auditor', 'admin'])) {
     return <Navigate to="/dashboard" replace />;
   }
-
-
-  const processFiles = async (fileList: File[]) => {
-    if (fileList.length === 0) return;
-
-    const toastId = toast.loading(`Encrypting and uploading ${fileList.length} file(s)...`);
-
-    let successCount = 0;
-    let failCount = 0;
-
-    for (const file of fileList) {
-      try {
-        await vaultAPI.uploadFile(file);
-        successCount++;
-      } catch (error) {
-        console.error(`Failed to upload ${file.name}:`, error);
-        failCount++;
-      }
-    }
-
-    if (successCount > 0) {
-      toast.success(`Successfully encrypted and uploaded ${successCount} file(s)`, {
-        id: toastId,
-      });
-      loadFiles(); // Reload list
-    }
-
-    if (failCount > 0) {
-      toast.error(`Failed to upload ${failCount} file(s)`, {
-        id: successCount === 0 ? toastId : undefined,
-      });
-    }
-
-    if (successCount === 0 && failCount === 0) {
-      toast.dismiss(toastId);
-    }
-  };
-
-  const formatFileSize = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
 
   const handleBrowseClick = () => {
     fileInputRef.current?.click();
@@ -158,13 +184,13 @@ export const SecureFiles: React.FC = () => {
   const handleDelete = async (id: string) => {
     try {
       await vaultAPI.deleteFile(id);
-      setFiles(files.filter(f => f.id !== id));
+      setFiles(prev => prev.filter(f => f.id !== id));
       toast.success('File deleted', {
-        description: 'The encrypted file has been permanently removed.',
+        description: 'The encryption key was destroyed and the file permanently removed.',
       });
     } catch (error) {
       console.error('Failed to delete file:', error);
-      toast.error('Failed to delete file');
+      toast.error('Failed to delete file', { description: getApiErrorMessage(error) });
     }
   };
 
@@ -175,7 +201,7 @@ export const SecureFiles: React.FC = () => {
       toast.success('Download started', { id: toastId });
     } catch (error) {
       console.error('Download failed:', error);
-      toast.error('Download failed', { id: toastId });
+      toast.error('Download failed', { id: toastId, description: getApiErrorMessage(error) });
     }
   };
 
@@ -211,7 +237,7 @@ export const SecureFiles: React.FC = () => {
               )} />
             </div>
             <h3 className="text-lg font-medium text-foreground mb-2">
-              Drop files here to encrypt and upload
+              Drop files here to upload and encrypt
             </h3>
             <p className="text-muted-foreground mb-4">
               Supported formats: PDF, JPG, PNG (Max 10MB)
@@ -236,8 +262,9 @@ export const SecureFiles: React.FC = () => {
       <div className="bg-secure-muted border border-secure/20 rounded-lg p-4 mb-6 flex items-center gap-3">
         <Lock className="w-5 h-5 text-secure flex-shrink-0" />
         <p className="text-sm text-foreground">
-          <span className="font-medium">Client-Side Encryption:</span> Files are encrypted in your browser before upload.
-          Only you possess the decryption key.
+          <span className="font-medium">Server-Side Encryption:</span> Files are sent over a secure connection and
+          encrypted on the server with AES-256-GCM, using a unique key per file, before they are stored.
+          Only your account can download them, and every download is logged.
         </p>
       </div>
 
@@ -269,7 +296,7 @@ export const SecureFiles: React.FC = () => {
                       </div>
                     </TableCell>
                     <TableCell className="text-muted-foreground text-sm">
-                      {file.type.split('/')[1].toUpperCase()}
+                      {getFileTypeLabel(file.type)}
                     </TableCell>
                     <TableCell className="text-muted-foreground text-sm">
                       {file.size}
@@ -292,17 +319,40 @@ export const SecureFiles: React.FC = () => {
                           variant="ghost"
                           size="icon"
                           onClick={() => handleDownload(file)}
+                          aria-label={`Download ${file.name}`}
                         >
                           <Download className="w-4 h-4" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="text-muted-foreground hover:text-destructive"
-                          onClick={() => handleDelete(file.id)}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </Button>
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="text-muted-foreground hover:text-destructive"
+                              aria-label={`Delete ${file.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Delete encrypted file</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                Permanently delete "{file.name}"? Its encryption key will be destroyed,
+                                so the file cannot be recovered.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>Cancel</AlertDialogCancel>
+                              <AlertDialogAction
+                                onClick={() => handleDelete(file.id)}
+                                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                              >
+                                Delete Permanently
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -311,12 +361,17 @@ export const SecureFiles: React.FC = () => {
             </TableBody>
           </Table>
 
-          {files.length === 0 && (
+          {loading ? (
+            <div className="text-center py-12">
+              <Loader2 className="w-12 h-12 mx-auto text-muted-foreground/50 mb-4 animate-spin" />
+              <p className="text-muted-foreground">Loading files...</p>
+            </div>
+          ) : files.length === 0 ? (
             <div className="text-center py-12">
               <FileText className="w-12 h-12 mx-auto text-muted-foreground/50 mb-4" />
               <p className="text-muted-foreground">No encrypted files yet</p>
             </div>
-          )}
+          ) : null}
         </div>
       </Card>
     </div>

@@ -5,26 +5,30 @@ import {
     TooltipProvider,
 } from "@/components/ui/tooltip";
 
-interface Record {
+/** Record metadata as returned by GET /api/admin/users/{id}/graph (never includes values) */
+export interface AdminGraphRecord {
   id: number;
-  field_type: string;
-  masked_value: string;
+  pii_type: string;
+  type_label: string;
+  category: string;
+  label: string;
+  access_count: number;
+  last_accessed: string | null;
   created_at: string;
 }
 
 interface GraphNode {
   id: string | number;
+  typeLabel: string;
   x: number;
   y: number;
   color: string;
   isHighRisk: boolean;
   sizeMultiplier: number;
-  icon: React.ElementType;
-  isHighExposure: boolean;
 }
 
 interface UserGraphViewerProps {
-    records: Record[];
+    records: AdminGraphRecord[];
     username: string;
 }
 
@@ -57,10 +61,10 @@ export const UserGraphViewer: React.FC<UserGraphViewerProps> = ({ records, usern
             return { label: 'Base', color: 'hsl(var(--primary))', icon: User, bg: 'bg-primary/10' };
         };
 
-        const nodes = records.map((r, i) => {
-            const piiType = r.pii_type || r.type;
-            const typeLabel = r.type_label || r.typeLabel;
-            const accessCount = r.access_count || r.accessCount || 0;
+        const nodes = records.map((r, i): GraphNode => {
+            const piiType = r.pii_type;
+            const typeLabel = r.type_label;
+            const accessCount = r.access_count || 0;
 
             const info = getCategoryInfo(piiType);
             const goldenAngle = Math.PI * (3 - Math.sqrt(5));
@@ -73,7 +77,6 @@ export const UserGraphViewer: React.FC<UserGraphViewerProps> = ({ records, usern
             const sizeMultiplier = activeTab === 'logic' && isHighRisk ? 1.4 : 1;
 
             return {
-                ...r,
                 id: r.id,
                 typeLabel,
                 x: 400 + Math.cos(theta) * r_dist,

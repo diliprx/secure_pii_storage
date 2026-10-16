@@ -14,33 +14,43 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import { piiStore } from '@/stores/piiStore';
 import { useAuth } from '@/contexts/AuthContext';
+import { getApiErrorMessage } from '@/lib/api';
+import { PII_TYPES, UPPERCASE_PII_TYPES } from '@/lib/piiTypes';
 
-const PII_TYPES = [
-  { value: 'aadhaar', label: 'Aadhaar Number' },
-  { value: 'pan', label: 'PAN Card' },
-  { value: 'mobile', label: 'Mobile/Phone Number' },
-  { value: 'voter_id', label: 'Voter ID' },
-  { value: 'driving_license', label: 'Driving License' },
-  { value: 'passport', label: 'Passport Number' },
-  { value: 'gstin', label: 'GSTIN' },
-  { value: 'medical_data', label: 'Medical Records/ID' },
-  { value: 'other', label: 'Other' },
-] as const;
+/** Canonical form that is both validated and stored */
+const normalizePIIValue = (piiType: string, value: string): string => {
+  const trimmed = value.trim();
+  return UPPERCASE_PII_TYPES.includes(piiType) ? trimmed.toUpperCase() : trimmed;
+};
+
+const todayLocal = (): string => {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 const piiSchema = z.object({
   piiType: z.string().min(1, 'Please select a PII type'),
-  piiValue: z.string().min(1, 'PII value is required'),
+  piiValue: z.string().trim().min(1, 'PII value is required'),
   label: z.string().min(2, 'Label must be at least 2 characters').max(100, 'Label must be less than 100 characters'),
   notes: z.string().max(500, 'Notes must be less than 500 characters').optional(),
   expiryDate: z.string().optional(),
 }).superRefine((data, ctx) => {
   const { piiType, piiValue } = data;
 
+  if (data.expiryDate && data.expiryDate < todayLocal()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Expiry date cannot be in the past.',
+      path: ['expiryDate'],
+    });
+  }
+
   if (piiType === 'other') return;
 
   let isValid = true;
   let message = 'Invalid format';
-  const cleanValue = piiValue.trim();
+  const cleanValue = normalizePIIValue(piiType, piiValue);
 
   switch (piiType) {
     case 'aadhaar':
@@ -129,7 +139,7 @@ export const AddPII: React.FC = () => {
       await piiStore.addRecord({
         type: data.piiType,
         typeLabel: piiLabel,
-        value: data.piiValue,
+        value: normalizePIIValue(data.piiType, data.piiValue),
         label: data.label,
         notes: data.notes,
         expiryDate: data.expiryDate || undefined,
@@ -142,9 +152,8 @@ export const AddPII: React.FC = () => {
       reset();
       navigate('/vault');
     } catch (error: unknown) {
-      const axiosError = error as { response?: { data?: { detail?: string } } };
       toast.error('Failed to store PII record', {
-        description: axiosError.response?.data?.detail || 'Please try again.',
+        description: getApiErrorMessage(error, 'Please try again.'),
       });
     }
   };
@@ -182,10 +191,11 @@ export const AddPII: React.FC = () => {
         <div className="bg-secure-muted border border-secure/20 rounded-lg p-4 mb-6 flex items-start gap-3">
           <Shield className="w-5 h-5 text-secure flex-shrink-0 mt-0.5" />
           <div>
-            <p className="text-sm font-medium text-foreground">End-to-End Encryption</p>
+            <p className="text-sm font-medium text-foreground">Encrypted at Rest</p>
             <p className="text-sm text-muted-foreground mt-1">
-              Your data will be encrypted using AES-256 before storage.
-              Only you can decrypt and view this information.
+              Your data is sent over a secure connection and encrypted on the server with
+              AES-256-GCM, using a unique key per record, before it is stored.
+              Only your account can request decryption, and every access is logged.
             </p>
           </div>
         </div>
@@ -276,10 +286,17 @@ export const AddPII: React.FC = () => {
                 <Input
                   id="expiryDate"
                   type="date"
+                  min={todayLocal()}
                   {...register('expiryDate')}
+                  className={errors.expiryDate ? 'border-destructive' : ''}
                 />
+                {errors.expiryDate && (
+                  <p className="text-sm text-destructive">{errors.expiryDate.message}</p>
+                )}
                 <p className="text-xs text-muted-foreground">
-                  Set an expiry date to automatically flag this record for deletion
+                  The record stays readable through the end of this day (your local time).
+                  After that, its encryption key is permanently destroyed and the value can
+                  never be recovered.
                 </p>
               </div>
 

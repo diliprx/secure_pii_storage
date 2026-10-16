@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { SecurityDemoModal } from '@/components/Login/SecurityDemoModal';
-import { authAPI } from '@/lib/api';
+import { authAPI, getApiErrorMessage } from '@/lib/api';
 
 export const Login: React.FC = () => {
   const { login, register, isAuthenticated, isLoading: authLoading } = useAuth();
@@ -23,14 +23,19 @@ export const Login: React.FC = () => {
   const [success, setSuccess] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; email?: string; password?: string; confirmPassword?: string }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [captchaData, setCaptchaData] = useState<{ text: string; id: string | null }>({ text: 'SECURE', id: null });
+  const [captchaData, setCaptchaData] = useState<{ image: string; id: string | null }>({ image: '', id: null });
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
 
   const refreshCaptcha = async () => {
+    setCaptchaError(null);
     try {
       const data = await authAPI.getCaptcha();
-      setCaptchaData({ text: data.captcha, id: data.captcha_id });
+      setCaptchaData({ image: data.captcha_image, id: data.captcha_id });
+      setCaptcha('');
     } catch (err) {
       console.error('Failed to fetch captcha:', err);
+      setCaptchaData({ image: '', id: null });
+      setCaptchaError(getApiErrorMessage(err, 'Could not load the security check.'));
     }
   };
 
@@ -73,9 +78,14 @@ export const Login: React.FC = () => {
       errors.email = 'Please enter a valid email address (e.g., user@domain.com)';
     }
 
-    const passwordCheck = validatePassword(password);
-    if (!passwordCheck.valid) {
-      errors.password = passwordCheck.message;
+    if (isRegisterMode) {
+      // Strength rules apply to new passwords only; existing accounts must still be able to log in
+      const passwordCheck = validatePassword(password);
+      if (!passwordCheck.valid) {
+        errors.password = passwordCheck.message;
+      }
+    } else if (!password) {
+      errors.password = 'Please enter your password';
     }
 
     if (isRegisterMode && password !== confirmPassword) {
@@ -128,17 +138,19 @@ export const Login: React.FC = () => {
           refreshCaptcha();
         }
       } else {
-        const success = await login(email, password, captcha, captchaData.id || undefined);
-        if (success) {
+        const result = await login(email, password, captcha, captchaData.id || undefined);
+        if (result.success) {
           navigate('/dashboard');
         } else {
-          setError('Invalid credentials or CAPTCHA. Please try again.');
+          setError(result.message || 'Invalid credentials or CAPTCHA. Please try again.');
           refreshCaptcha();
         }
       }
     } catch (err) {
       console.error('Login error:', err);
       setError('An error occurred. Please try again.');
+      // CAPTCHAs are single-use, so always fetch a fresh challenge after an attempt
+      refreshCaptcha();
     } finally {
       setIsSubmitting(false);
     }
@@ -313,12 +325,21 @@ export const Login: React.FC = () => {
               <div className="space-y-2">
                 <Label htmlFor="captcha">Security Verification</Label>
                 <div className="flex items-center gap-3">
-                  <div className="flex-1 bg-muted rounded-lg px-4 py-3 font-mono text-lg tracking-widest text-center select-none relative overflow-hidden group">
-                    <div className="absolute inset-0 opacity-10 pointer-events-none select-none">
-                      <div className="absolute top-1/2 left-0 w-full h-[1px] bg-foreground -rotate-6" />
-                      <div className="absolute top-1/3 left-0 w-full h-[1px] bg-foreground rotate-3" />
-                    </div>
-                    <span className="relative z-10">{captchaData.text}</span>
+                  <div className="flex-1 bg-muted rounded-lg h-[60px] flex items-center justify-center select-none overflow-hidden">
+                    {captchaData.image ? (
+                      <img
+                        src={captchaData.image}
+                        alt="CAPTCHA challenge"
+                        className="h-full w-auto pointer-events-none"
+                        draggable={false}
+                      />
+                    ) : captchaError ? (
+                      <span className="text-xs text-destructive px-3 text-center" title={captchaError}>
+                        Couldn't load the CAPTCHA. Press refresh to retry.
+                      </span>
+                    ) : (
+                      <span className="text-sm text-muted-foreground">Loading…</span>
+                    )}
                   </div>
                   <Button
                     type="button"
@@ -336,7 +357,7 @@ export const Login: React.FC = () => {
                 <Input
                   id="captcha"
                   type="text"
-                  placeholder="Type the word above"
+                  placeholder="Type the characters above"
                   value={captcha}
                   onChange={(e) => setCaptcha(e.target.value)}
                   required
@@ -379,10 +400,12 @@ export const Login: React.FC = () => {
             {!isRegisterMode && (
               <div className="mt-4 pt-4 border-t border-border flex flex-col items-center gap-3">
                 <SecurityDemoModal />
-                <p className="text-[10px] text-muted-foreground text-center">
-                  Demo: <span className="font-mono">admin@vault.com/Admin123!</span>,
-                  <span className="font-mono"> user@vault.com/User1234!</span>
-                </p>
+                {/* Default seed credentials: local development only, never shown in a production build */}
+                {import.meta.env.DEV && (
+                  <p className="text-[10px] text-muted-foreground text-center">
+                    Dev seed login: <span className="font-mono">admin@vault.com / Admin123!</span>
+                  </p>
+                )}
               </div>
             )}
           </div>
