@@ -40,6 +40,8 @@ __pycache__/
 .env.*.local
 # Ignore backend .env which has real credentials
 backend/.env
+backend/.env.*
+!backend/env.example
 
 # Database
 *.sqlite3
