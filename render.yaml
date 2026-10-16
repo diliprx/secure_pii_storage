@@ -6,6 +6,8 @@ services:
     name: piivault-backend
     runtime: python
     plan: free
+    # Same region as the TiDB cluster (ap-southeast-1) to keep DB latency low
+    region: singapore
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
