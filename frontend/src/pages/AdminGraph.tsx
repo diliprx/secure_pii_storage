@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
+import { Navigate } from 'react-router-dom';
+import { useAuth } from '@/contexts/AuthContext';
 import { Share2, Users, Search, Activity, Lock, ShieldAlert } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { adminAPI } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { UserGraphViewer } from '@/components/admin/UserGraphViewer';
+import { UserGraphViewer, AdminGraphRecord } from '@/components/admin/UserGraphViewer';
 import {
     Table,
     TableBody,
@@ -23,20 +25,14 @@ interface User {
   email: string;
   role: string;
   pii_count?: number;
+  last_login?: string | null;
 }
 
-interface PiiRecord {
-  id: number;
-  field_type: string;
-  masked_value: string;
-  created_at: string;
-}
-
-export const UserGrader: React.FC = () => {
+const AdminGraphView: React.FC = () => {
     const [users, setUsers] = useState<User[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedUser, setSelectedUser] = useState<User | null>(null);
-    const [graphRecords, setGraphRecords] = useState<PiiRecord[]>([]);
+    const [graphRecords, setGraphRecords] = useState<AdminGraphRecord[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const [isGraphLoading, setIsGraphLoading] = useState(false);
 
@@ -243,4 +239,13 @@ export const UserGrader: React.FC = () => {
     );
 };
 
-export default UserGrader;
+export const AdminGraph: React.FC = () => {
+    const { hasRole, isLoading } = useAuth();
+    if (isLoading) return null;
+    if (!hasRole(['admin'])) {
+        return <Navigate to="/dashboard" replace />;
+    }
+    return <AdminGraphView />;
+};
+
+export default AdminGraph;

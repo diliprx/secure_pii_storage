@@ -3,6 +3,7 @@ PII Database Models
 Contains all models for the pii_db database
 """
 from sqlalchemy import Column, Integer, String, DateTime, Boolean, Text, ForeignKey, Enum as SQLEnum
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from datetime import datetime
@@ -36,6 +37,7 @@ class User(PIIDeclarativeBase):
     is_active = Column(Boolean, default=True, nullable=False)
     is_locked = Column(Boolean, default=False, nullable=False)
     failed_login_attempts = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)  # Temporary brute-force lockout (naive UTC)
     last_login = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -87,8 +89,8 @@ class PIIFile(PIIDeclarativeBase):
     size = Column(Integer, nullable=False)  # Size in bytes
     
     # Encrypted data (stored as hex string, similar to PII record)
-    # Text is large enough for encrypted files; MySQL maps this to MEDIUMTEXT or LONGTEXT
-    encrypted_data = Column(Text, nullable=False)  # Hex encoded encrypted binary
+    # Plain TEXT caps at 64 KB on MySQL, so force LONGTEXT there
+    encrypted_data = Column(Text().with_variant(LONGTEXT(), "mysql"), nullable=False)  # Hex encoded encrypted binary
     nonce = Column(String(255), nullable=False)
     key_id = Column(String(255), nullable=False)
     

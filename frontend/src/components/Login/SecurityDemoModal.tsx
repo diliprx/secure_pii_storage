@@ -27,7 +27,7 @@ const steps = [
         icon: Fingerprint,
         title: "1. Data Admission",
         subtitle: "Input Phase",
-        desc: "Your PII (e.g. Aadhaar, Credit Card) is entered into the system. Data is localized to your browser environment.",
+        desc: "You enter your PII (e.g. Aadhaar, PAN) and it is sent to the vault over an encrypted connection.",
         color: "text-blue-400",
         bg: "bg-blue-400/10",
         glow: "shadow-[0_0_20px_rgba(96,165,250,0.3)]"
@@ -36,7 +36,7 @@ const steps = [
         icon: Zap,
         title: "2. Atomic Encryption",
         subtitle: "AES-256 Barrier",
-        desc: "Instantly fragmented and sealed with military-grade AES-256-GCM. Plaintext never touches the disk.",
+        desc: "The server seals each record with AES-256-GCM under its own unique data key before writing it to the database.",
         color: "text-yellow-400",
         bg: "bg-yellow-400/10",
         glow: "shadow-[0_0_20px_rgba(250,204,21,0.3)]"
@@ -44,17 +44,17 @@ const steps = [
     {
         icon: Database,
         title: "3. Vault Deposition",
-        subtitle: "Hardened Storage",
-        desc: "Encrypted blocks are dispatched to our redundant, zero-trust vault. Only your key can bridge the gap.",
+        subtitle: "Split Storage",
+        desc: "Ciphertext and keys live in separate databases, and every data key is itself wrapped by a master key.",
         color: "text-purple-400",
         bg: "bg-purple-400/10",
         glow: "shadow-[0_0_20px_rgba(192,132,252,0.3)]"
     },
     {
         icon: ShieldCheck,
-        title: "4. MFA Verification",
+        title: "4. Access Verification",
         subtitle: "Access Gate",
-        desc: "To retrieve, you must provide Multi-Factor proof. Our engine verifies your identity identity without seeing your data.",
+        desc: "Only your signed-in account can request decryption of your records, and every access is written to the audit log.",
         color: "text-emerald-400",
         bg: "bg-emerald-400/10",
         glow: "shadow-[0_0_20px_rgba(52,211,153,0.3)]"
@@ -63,7 +63,7 @@ const steps = [
         icon: Eye,
         title: "5. Ephemeral Reveal",
         subtitle: "Just-In-Time Access",
-        desc: "Data is decrypted temporarily in volatile memory. It disappears the moment your session ends.",
+        desc: "A revealed value is shown for a few seconds, then cleared from the page. Deleting a record destroys its key for good.",
         color: "text-rose-400",
         bg: "bg-rose-400/10",
         glow: "shadow-[0_0_20px_rgba(251,113,133,0.3)]"
@@ -100,7 +100,7 @@ export const SecurityDemoModal: React.FC = () => {
                             <Badge variant="outline" className="bg-primary/5 text-primary border-primary/20 px-3 py-1 font-black uppercase tracking-widest text-[10px]">
                                 Logic Visualization
                             </Badge>
-                            <h2 className="text-3xl font-black tracking-tight">Zero-Trust Pipeline</h2>
+                            <h2 className="text-3xl font-black tracking-tight">Encryption Pipeline</h2>
                         </div>
 
                         {/* Animation Core */}

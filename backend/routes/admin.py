@@ -7,9 +7,13 @@ from sqlalchemy import func
 from typing import List
 from pydantic import BaseModel
 
-from db.session import get_pii_db
-from db.pii_db import User, UserRole, LoginAttempt, PIIRecord, AuditLog, DeletionRequest, DeletionRequestStatus
+from db.session import get_pii_db, get_keys_db
+from db.pii_db import (
+    User, UserRole, LoginAttempt, PIIRecord, PIIFile, AuditLog,
+    PasswordResetOTP, DeletionRequest, DeletionRequestStatus
+)
 from routes.auth import get_current_user
+from routes.vault import shred_field_keys
 from utils.logger import setup_logger
 
 router = APIRouter()
@@ -96,7 +100,8 @@ async def get_user_graph(
 async def delete_user(
     user_id: int,
     admin_user: User = Depends(require_admin),
-    db: Session = Depends(get_pii_db)
+    db: Session = Depends(get_pii_db),
+    keys_db: Session = Depends(get_keys_db)
 ):
     """Delete a user and all their associated data (admin only)"""
     try:
@@ -114,23 +119,39 @@ async def delete_user(
                 detail="User not found"
             )
         
-        # Manually delete related records if no cascade is set up in DB
-        # Delete PII records
-        db.query(PIIRecord).filter(PIIRecord.user_id == user_id).delete()
-        
-        # Delete Login Attempts
-        db.query(LoginAttempt).filter(LoginAttempt.email == user.email).delete()
-        
-        # Delete User
+        email = user.email
+
+        # Crypto-shred every DEK the user owns before touching pii_db
+        key_ids = [k for (k,) in db.query(PIIRecord.key_id).filter(PIIRecord.user_id == user_id).all()]
+        key_ids += [k for (k,) in db.query(PIIFile.key_id).filter(PIIFile.user_id == user_id).all()]
+        shredded = shred_field_keys(keys_db, key_ids)
+        keys_db.commit()
+
+        # Remove every child row that references users.id (no DB-level cascades exist)
+        db.query(PIIRecord).filter(PIIRecord.user_id == user_id).delete(synchronize_session=False)
+        db.query(PIIFile).filter(PIIFile.user_id == user_id).delete(synchronize_session=False)
+        db.query(PasswordResetOTP).filter(PasswordResetOTP.user_id == user_id).delete(synchronize_session=False)
+        db.query(DeletionRequest).filter(DeletionRequest.user_id == user_id).delete(synchronize_session=False)
+        db.query(LoginAttempt).filter(LoginAttempt.email == email).delete(synchronize_session=False)
+        # Keep the audit trail but detach it; AuditLog.email still records who it was
+        db.query(AuditLog).filter(AuditLog.user_id == user_id).update(
+            {AuditLog.user_id: None}, synchronize_session=False
+        )
+
+        # Expire cached backref collections so the ORM doesn't try to re-parent deleted rows
+        db.expire(user)
         db.delete(user)
         db.commit()
+
+        logger.info(f"Admin {admin_user.id} deleted user {user_id} ({shredded} keys shredded)")
         
-        return {"success": True, "message": f"User {user.email} and all associated data deleted"}
+        return {"success": True, "message": f"User {email} and all associated data deleted"}
     
     except HTTPException:
         raise
     except Exception as e:
         db.rollback()
+        keys_db.rollback()
         logger.error(f"Delete user error: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -162,6 +183,19 @@ async def update_user_role(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid role"
             )
+        
+        # Prevent the last active admin from demoting themselves and locking everyone out
+        if user_id == admin_user.id and new_role != UserRole.ADMIN:
+            other_admins = db.query(func.count(User.id)).filter(
+                User.role == UserRole.ADMIN,
+                User.is_active == True,
+                User.id != admin_user.id
+            ).scalar()
+            if not other_admins:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot demote the last active administrator"
+                )
         
         user.role = new_role
         db.commit()

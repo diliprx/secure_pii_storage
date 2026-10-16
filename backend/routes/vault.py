@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request, UploadFi
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional, List
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 from db.session import get_pii_db, get_keys_db
 from db.pii_db import PIIRecord, User, PIIFile, LoginAttempt, AuditLog, DeletionRequest, DeletionRequestStatus
@@ -17,11 +18,57 @@ from fastapi import UploadFile, File
 from fastapi.responses import StreamingResponse
 from io import BytesIO
 import io
+import os
+import re
 import zipfile
 import json
 
 router = APIRouter()
 logger = setup_logger()
+
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
+
+
+def as_naive_utc(value: Optional[datetime]) -> Optional[datetime]:
+    """Normalize a datetime to timezone-naive UTC (the convention used by all DB columns)"""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def parse_iso_to_naive_utc(value: str) -> datetime:
+    """Parse an ISO-8601 string (with or without offset / 'Z') into naive UTC. Raises ValueError."""
+    return as_naive_utc(datetime.fromisoformat(value.strip().replace('Z', '+00:00')))
+
+
+def parse_expiry_or_400(value: str) -> datetime:
+    try:
+        return parse_iso_to_naive_utc(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid expiry_date format. Use ISO-8601 (e.g. 2026-12-31 or 2026-12-31T00:00:00Z)."
+        )
+
+
+def shred_field_keys(keys_db: Session, key_ids) -> int:
+    """
+    Crypto-shred: permanently destroy the wrapped DEKs for the given key_ids so the
+    corresponding ciphertext can never be decrypted again. Caller commits.
+    """
+    key_ids = [k for k in set(key_ids) if k]
+    if not key_ids:
+        return 0
+    return keys_db.query(FieldKey).filter(
+        FieldKey.key_id.in_(key_ids)
+    ).delete(synchronize_session=False)
+
+
+def safe_download_filename(filename: Optional[str]) -> str:
+    """Strip path components and header-breaking characters from a stored filename"""
+    name = os.path.basename((filename or "").replace("\\", "/"))
+    name = re.sub(r'[\x00-\x1f\x7f"]', "", name).strip()
+    return name or "download"
 
 
 def log_audit_event(
@@ -86,6 +133,11 @@ async def store_pii(
 ):
     """Store encrypted PII data"""
     try:
+        # Parse expiry date (before any key material is created)
+        expiry_date = None
+        if pii_request.expiry_date:
+            expiry_date = parse_expiry_or_400(pii_request.expiry_date)
+
         # Generate DEK first
         from utils.key_management import generate_dek
         dek, key_id = generate_dek()
@@ -103,15 +155,7 @@ async def store_pii(
         )
         keys_db.add(key_record)
         keys_db.commit()
-        
-        # Parse expiry date
-        expiry_date = None
-        if pii_request.expiry_date:
-            try:
-                expiry_date = datetime.fromisoformat(pii_request.expiry_date.replace('Z', '+00:00'))
-            except:
-                pass
-        
+
         # Create PII record
         pii_record = PIIRecord(
             user_id=current_user.id,
@@ -146,7 +190,9 @@ async def store_pii(
             "id": pii_record.id,
             "message": "PII encrypted and stored successfully"
         }
-    
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Store PII error: {str(e)}")
         pii_db.rollback()
@@ -180,7 +226,7 @@ async def retrieve_pii(
             )
         
         # Check for expiry (Crypto-Shred logic)
-        if pii_record.expiry_date and pii_record.expiry_date < datetime.utcnow():
+        if pii_record.expiry_date and as_naive_utc(pii_record.expiry_date) < datetime.utcnow():
             # Shred the key for irreversible destruction
             key_record = keys_db.query(FieldKey).filter(
                 FieldKey.key_id == pii_record.key_id
@@ -307,7 +353,8 @@ async def update_pii(
     pii_update: PIIUpdateRequest,
     request: Request,
     current_user: User = Depends(get_current_user),
-    pii_db: Session = Depends(get_pii_db)
+    pii_db: Session = Depends(get_pii_db),
+    keys_db: Session = Depends(get_keys_db)
 ):
     """Update PII record metadata or value"""
     try:
@@ -327,26 +374,40 @@ async def update_pii(
             record.label = pii_update.label
         if pii_update.notes is not None:
             record.notes = pii_update.notes
-        if pii_update.expiry_date is not None:
-            try:
-                record.expiry_date = datetime.fromisoformat(pii_update.expiry_date.replace('Z', '+00:00'))
-            except:
-                pass
-        
-        # If updating value, re-encrypt
+        if pii_update.expiry_date:
+            record.expiry_date = parse_expiry_or_400(pii_update.expiry_date)
+
+        # If updating value, re-encrypt with the record's DEK under a fresh nonce
+        value_changed = False
         if pii_update.value is not None:
-            # This would require key retrieval and re-encryption
-            # Simplified for now - in production, properly handle key rotation
-            pass
-        
+            key_record = keys_db.query(FieldKey).filter(
+                FieldKey.key_id == record.key_id,
+                FieldKey.is_active == True
+            ).first()
+            if not key_record:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Encryption key for this record is no longer available; the value cannot be updated."
+                )
+
+            dek = crypto_service.unwrap_dek(key_record.wrapped_key)
+            # encrypt_pii always draws a new random 96-bit nonce
+            encrypted_value, nonce, key_id = crypto_service.encrypt_pii(pii_update.value, dek)
+            if key_id != record.key_id:
+                raise ValueError("Derived key_id does not match record key_id")
+
+            record.encrypted_value = encrypted_value
+            record.nonce = nonce
+            value_changed = True
+
         pii_db.commit()
-        
+
         # Log to audit database
         log_audit_event(
-            pii_db, 
-            current_user, 
-            "SETTINGS_CHANGE", 
-            f"Updated PII record metadata: {record.type_label} ({record.label})", 
+            pii_db,
+            current_user,
+            "SETTINGS_CHANGE",
+            f"Updated PII record {'value and metadata' if value_changed else 'metadata'}: {record.type_label} ({record.label})",
             request
         )
         
@@ -368,9 +429,10 @@ async def delete_pii(
     record_id: int,
     request: Request,
     current_user: User = Depends(get_current_user),
-    pii_db: Session = Depends(get_pii_db)
+    pii_db: Session = Depends(get_pii_db),
+    keys_db: Session = Depends(get_keys_db)
 ):
-    """Delete PII record"""
+    """Delete PII record and crypto-shred its encryption key"""
     try:
         record = pii_db.query(PIIRecord).filter(
             PIIRecord.id == record_id,
@@ -386,7 +448,12 @@ async def delete_pii(
         # Store info for audit log before deletion
         type_label = record.type_label
         label = record.label
-        
+
+        # Shred the key first: if the row delete then fails, the ciphertext is
+        # already unrecoverable (fail-secure)
+        shred_field_keys(keys_db, [record.key_id])
+        keys_db.commit()
+
         pii_db.delete(record)
         pii_db.commit()
         
@@ -408,6 +475,7 @@ async def delete_pii(
     except Exception as e:
         logger.error(f"Delete PII error: {str(e)}")
         pii_db.rollback()
+        keys_db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete PII record"
@@ -429,9 +497,17 @@ async def upload_file(
         if not file:
             raise HTTPException(status_code=400, detail="No file uploaded")
             
-        # Read file content
-        file_content = await file.read()
+        # Read at most MAX_UPLOAD_SIZE + 1 bytes so oversized payloads are never fully buffered
+        file_content = await file.read(MAX_UPLOAD_SIZE + 1)
         file_size = len(file_content)
+        if file_size > MAX_UPLOAD_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"File exceeds the maximum allowed size of {MAX_UPLOAD_SIZE // (1024 * 1024)} MB"
+            )
+
+        filename = safe_download_filename(file.filename)
+        content_type = file.content_type or "application/octet-stream"
         
         # Generate DEK
         from utils.key_management import generate_dek
@@ -454,8 +530,8 @@ async def upload_file(
         # Store file record
         pii_file = PIIFile(
             user_id=current_user.id,
-            filename=file.filename,
-            content_type=file.content_type,
+            filename=filename,
+            content_type=content_type,
             size=file_size,
             encrypted_data=encrypted_hex,
             nonce=nonce_hex,
@@ -471,7 +547,7 @@ async def upload_file(
             pii_db, 
             current_user, 
             "FILE_UPLOAD", 
-            f"Uploaded and encrypted file: {file.filename} ({file_size} bytes)", 
+            f"Uploaded and encrypted file: {filename} ({file_size} bytes)",
             request
         )
         
@@ -497,7 +573,7 @@ async def upload_file(
         keys_db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to upload file: {str(e)}"
+            detail="Failed to upload file"
         )
 
 
@@ -580,12 +656,21 @@ async def download_file(
             request
         )
         
+        # Build a header-safe Content-Disposition: ASCII fallback + RFC 5987 UTF-8 form
+        download_name = safe_download_filename(file_record.filename)
+        ascii_fallback = download_name.encode("ascii", "ignore").decode() or "download"
+        content_disposition = (
+            f'attachment; filename="{ascii_fallback}"; '
+            f"filename*=UTF-8''{quote(download_name, safe='')}"
+        )
+
         # Stream response
         return StreamingResponse(
             BytesIO(decrypted_bytes),
-            media_type=file_record.content_type,
+            media_type=file_record.content_type or "application/octet-stream",
             headers={
-                "Content-Disposition": f'attachment; filename="{file_record.filename}"'
+                "Content-Disposition": content_disposition,
+                "X-Content-Type-Options": "nosniff"
             }
         )
         
@@ -604,9 +689,10 @@ async def delete_file(
     file_id: int,
     request: Request,
     current_user: User = Depends(get_current_user),
-    pii_db: Session = Depends(get_pii_db)
+    pii_db: Session = Depends(get_pii_db),
+    keys_db: Session = Depends(get_keys_db)
 ):
-    """Delete a file"""
+    """Delete a file and crypto-shred its encryption key"""
     try:
         file_record = pii_db.query(PIIFile).filter(
             PIIFile.id == file_id,
@@ -618,7 +704,10 @@ async def delete_file(
             
         # Store info for audit
         filename = file_record.filename
-        
+
+        shred_field_keys(keys_db, [file_record.key_id])
+        keys_db.commit()
+
         pii_db.delete(file_record)
         pii_db.commit()
         
@@ -638,6 +727,7 @@ async def delete_file(
     except Exception as e:
         logger.error(f"Delete file error: {str(e)}")
         pii_db.rollback()
+        keys_db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete file"
@@ -665,7 +755,7 @@ async def get_alerts(
         ).all()
         
         for record in expiring:
-            days_left = (record.expiry_date - today).days
+            days_left = (as_naive_utc(record.expiry_date) - today).days
             alerts.append({
                 "id": f"expiry-{record.id}",
                 "type": "expiry",
@@ -836,19 +926,38 @@ async def confirm_deletion_request(
     
     if not req:
         raise HTTPException(status_code=400, detail="No approved deletion request found.")
-    
-    # Delete everything
-    pii_db.query(PIIRecord).filter(PIIRecord.user_id == current_user.id).delete()
-    pii_db.query(PIIFile).filter(PIIFile.user_id == current_user.id).delete()
-    
-    req.status = DeletionRequestStatus.COMPLETED
-    pii_db.commit()
-    
+
+    try:
+        # 1. Collect every DEK reference owned by this user
+        record_key_ids = [k for (k,) in pii_db.query(PIIRecord.key_id).filter(PIIRecord.user_id == current_user.id).all()]
+        file_key_ids = [k for (k,) in pii_db.query(PIIFile.key_id).filter(PIIFile.user_id == current_user.id).all()]
+
+        # 2. Crypto-shred the keys first (fail-secure: ciphertext is dead even if step 3 fails)
+        shredded = shred_field_keys(keys_db, record_key_ids + file_key_ids)
+        keys_db.commit()
+
+        # 3. Remove ciphertext rows, close the request and deactivate the account.
+        #    Deactivation invalidates all outstanding JWTs, since get_current_user rejects inactive users.
+        pii_db.query(PIIRecord).filter(PIIRecord.user_id == current_user.id).delete(synchronize_session=False)
+        pii_db.query(PIIFile).filter(PIIFile.user_id == current_user.id).delete(synchronize_session=False)
+        req.status = DeletionRequestStatus.COMPLETED
+        current_user.is_active = False
+        pii_db.commit()
+    except Exception as e:
+        logger.error(f"Full deletion error for user {current_user.id}: {str(e)}")
+        pii_db.rollback()
+        keys_db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to complete data deletion"
+        )
+
+    logger.info(f"Full deletion completed for user {current_user.id}: {shredded} keys shredded")
     log_audit_event(
         pii_db,
         current_user,
         "FULL_DELETION",
-        "User confirmed and executed full data deletion.",
+        f"User confirmed and executed full data deletion ({shredded} encryption keys shredded, account deactivated).",
         request
     )
     return {"success": True, "message": "All data has been permanently deleted."}
@@ -868,8 +977,11 @@ async def download_backup(
             "pii_type": r.pii_type,
             "type_label": r.type_label,
             "encrypted_value": r.encrypted_value,
+            "nonce": r.nonce,
+            "key_id": r.key_id,
             "label": r.label,
-            "notes": r.notes
+            "notes": r.notes,
+            "expiry_date": r.expiry_date.isoformat() + "Z" if r.expiry_date else None
         })
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "a", zipfile.ZIP_DEFLATED, False) as zip_file:

@@ -25,6 +25,16 @@ interface LoginEntry {
   activity?: string[];
 }
 
+/** Shape returned by GET /auth/history */
+interface RawLoginEntry {
+  id: string;
+  timestamp: string;
+  status: 'success' | 'failed';
+  ip_address?: string;
+  location?: string;
+  activity?: string[];
+}
+
 
 const getStatusConfig = (status: string) => {
   switch (status) {
@@ -65,7 +75,7 @@ export const LoginHistory: React.FC = () => {
     const fetchHistory = async () => {
       try {
         const data = await authAPI.getLoginHistory();
-        setHistory(data.map((entry: LoginEntry) => ({
+        setHistory(data.map((entry: RawLoginEntry): LoginEntry => ({
           id: entry.id,
           timestamp: new Date(entry.timestamp).toLocaleString('en-IN', {
             day: '2-digit',

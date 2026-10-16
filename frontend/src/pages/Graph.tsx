@@ -1,4 +1,7 @@
 import React, { useSyncExternalStore, useMemo, useState, useEffect } from 'react';
+import { Navigate } from 'react-router-dom';
+import { toast } from 'sonner';
+import { useAuth } from '@/contexts/AuthContext';
 import { Share2, Lock, Shield, User, Database, Fingerprint, Activity, Zap, Target, Globe, AlertTriangle } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { piiStore, PIIRecord } from '@/stores/piiStore';
@@ -11,8 +14,15 @@ import {
     TooltipTrigger,
 } from "@/components/ui/tooltip";
 
-export const Graph: React.FC = () => {
+const GraphView: React.FC = () => {
     const records = useSyncExternalStore(piiStore.subscribe, piiStore.getRealRecords, piiStore.getRealRecords);
+
+    // Load our own data so the page works on direct navigation / refresh
+    useEffect(() => {
+        piiStore.loadRecords().catch(() => {
+            toast.error('Failed to load your PII records');
+        });
+    }, []);
     const [hoveredNode, setHoveredNode] = useState<string | number | null>(null);
     const [activeTab, setActiveTab] = useState<'exposure' | 'logic'>('exposure');
 
@@ -252,6 +262,15 @@ export const Graph: React.FC = () => {
             </div>
         </TooltipProvider>
     );
+};
+
+export const Graph: React.FC = () => {
+    const { hasRole, isLoading } = useAuth();
+    if (isLoading) return null;
+    if (!hasRole(['user'])) {
+        return <Navigate to="/dashboard" replace />;
+    }
+    return <GraphView />;
 };
 
 export default Graph;

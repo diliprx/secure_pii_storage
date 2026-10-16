@@ -1,18 +1,17 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { User, UserRole, AuthState } from '@/types/auth';
-import { authAPI, isTokenExpired } from '@/lib/api';
-import { jwtDecode } from 'jwt-decode';
+import { authAPI, isTokenExpired, getApiErrorMessage } from '@/lib/api';
+import { piiStore } from '@/stores/piiStore';
 
-interface DecodedToken {
-  sub: number;
-  role: string;
-  exp: number;
+export interface AuthResult {
+  success: boolean;
+  message?: string;
 }
 
 interface AuthContextType extends AuthState {
-  login: (email: string, password: string, captcha: string, captcha_id?: string) => Promise<boolean>;
+  login: (email: string, password: string, captcha: string, captcha_id?: string) => Promise<AuthResult>;
   logout: () => void;
-  register: (email: string, password: string, name: string, captcha: string, captcha_id?: string) => Promise<{ success: boolean; message?: string }>;
+  register: (email: string, password: string, name: string, captcha: string, captcha_id?: string) => Promise<AuthResult>;
   hasRole: (roles: UserRole[]) => boolean;
   isLoading: boolean;
 }
@@ -73,16 +72,16 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     name: string,
     captcha: string,
     captcha_id?: string
-  ): Promise<{ success: boolean; message?: string }> => {
+  ): Promise<AuthResult> => {
     try {
       const response = await authAPI.register(email, password, name, captcha, captcha_id);
 
       if (response.success && response.access_token) {
+        // New identity: drop anything cached for a previous user in this tab
+        piiStore.reset();
+
         // Store token
         localStorage.setItem('access_token', response.access_token);
-
-        // Decode token to get user info
-        const decoded = jwtDecode<DecodedToken>(response.access_token);
 
         // Get full user data
         const userData = await authAPI.getCurrentUser();
@@ -103,16 +102,16 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       return { success: false, message: response.message || 'Registration failed' };
     } catch (error: unknown) {
-      const apiError = error as { response?: { data?: { detail?: string } }, message?: string };
-      const message =
-        apiError.response?.data?.detail || apiError.message || 'Registration failed. Please try again.';
-      return { success: false, message };
+      return { success: false, message: getApiErrorMessage(error, 'Registration failed. Please try again.') };
     }
   };
 
-  const login = async (email: string, password: string, captcha: string, captcha_id?: string): Promise<boolean> => {
+  const login = async (email: string, password: string, captcha: string, captcha_id?: string): Promise<AuthResult> => {
     try {
       const response = await authAPI.login(email, password, captcha, captcha_id);
+
+      // New identity: drop anything cached for a previous user in this tab
+      piiStore.reset();
 
       // Store token
       localStorage.setItem('access_token', response.access_token);
@@ -129,10 +128,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         isAuthenticated: true,
       });
 
-      return true;
+      return { success: true };
     } catch (error: unknown) {
       console.error('Login error:', error);
-      return false;
+      return { success: false, message: getApiErrorMessage(error, 'Invalid credentials or CAPTCHA. Please try again.') };
     }
   };
 
@@ -145,6 +144,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       // Clear local state regardless of API call result
       localStorage.removeItem('access_token');
       localStorage.removeItem('user');
+      piiStore.reset();
       setAuthState({
         user: null,
         isAuthenticated: false,

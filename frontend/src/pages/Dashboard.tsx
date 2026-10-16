@@ -1,4 +1,5 @@
 import React, { useSyncExternalStore, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Lock, Clock, ShieldAlert, FileText, Activity, CheckCircle, Users, Trash2, FileSearch } from 'lucide-react';
 
 import { useAuth } from '@/contexts/AuthContext';
@@ -29,6 +30,25 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
+import { getApiErrorMessage } from '@/lib/api';
+
+interface AdminUser {
+  id: number;
+  email: string;
+  username: string;
+  role: string;
+  is_active: boolean;
+  is_locked: boolean;
+  last_login: string | null;
+  created_at: string;
+  pii_count: number;
+}
+
+interface SystemStats {
+  users?: { total: number; active: number };
+  pii_records?: { total: number; by_category: Record<string, number> };
+  login_attempts?: { total: number; successful: number };
+}
 
 export const Dashboard: React.FC = () => {
   const { user, hasRole } = useAuth();
@@ -39,12 +59,14 @@ export const Dashboard: React.FC = () => {
   // Trigger load if empty (or could add logic to force reload occasionally)
   useEffect(() => {
     if (hasRole(['user'])) {
-      piiStore.loadRecords();
+      piiStore.loadRecords().catch(() => {
+        toast.error('Failed to load your PII records');
+      });
     }
   }, [user]);
 
   // -- ADMIN logic --
-  const [adminUsers, setAdminUsers] = useState<any[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
 
   useEffect(() => {
     if (hasRole(['admin'])) {
@@ -56,7 +78,7 @@ export const Dashboard: React.FC = () => {
     try {
       const users = await adminAPI.listUsers();
       // Filter out admin users
-      const normalUsers = users.filter((u: any) => u.role !== 'admin');
+      const normalUsers = users.filter((u: AdminUser) => u.role !== 'admin');
       setAdminUsers(normalUsers);
     } catch (error) {
       console.error("Failed to load users", error);
@@ -65,11 +87,11 @@ export const Dashboard: React.FC = () => {
 
   const handleDeleteUser = async (userId: number) => {
     try {
-      await adminAPI.deleteUser(userId); // Need to add this to api.ts
+      await adminAPI.deleteUser(userId);
       toast.success("User deleted successfully");
       loadAdminUsers();
     } catch (error) {
-      toast.error("Failed to delete user");
+      toast.error("Failed to delete user", { description: getApiErrorMessage(error) });
     }
   };
 
@@ -87,7 +109,7 @@ export const Dashboard: React.FC = () => {
   };
 
   // -- AUDITOR logic --
-  const [systemStats, setSystemStats] = useState<any>(null);
+  const [systemStats, setSystemStats] = useState<SystemStats | null>(null);
   const [loadingStats, setLoadingStats] = useState(true);
 
   // Derived Statistics
@@ -95,14 +117,12 @@ export const Dashboard: React.FC = () => {
 
   // Calculate expiry stats
   const expiringSoonCount = useMemo(() => {
-    const today = new Date();
-    const thirtyDaysFromNow = new Date();
-    thirtyDaysFromNow.setDate(today.getDate() + 30);
-
+    const now = Date.now();
+    const horizon = now + 30 * 24 * 60 * 60 * 1000;
     return records.filter(r => {
-      if (!r.expiryDate) return false;
-      const exp = new Date(r.expiryDate);
-      return exp > today && exp <= thirtyDaysFromNow;
+      if (!r.expiresAt) return false;
+      const t = new Date(r.expiresAt).getTime();
+      return t > now && t <= horizon;
     }).length;
   }, [records]);
 
@@ -112,11 +132,12 @@ export const Dashboard: React.FC = () => {
 
     // Add "accessed recently" items
     const recentlyAccessed = [...records]
-      .filter(r => r.lastAccessed)
-      .sort((a, b) => new Date(b.lastAccessed).getTime() - new Date(a.lastAccessed).getTime())
+      .filter(r => r.lastAccessedAt)
+      // Sort on the raw ISO timestamp; the display string isn't parseable by Date
+      .sort((a, b) => new Date(b.lastAccessedAt!).getTime() - new Date(a.lastAccessedAt!).getTime())
       .slice(0, 3)
       .map(r => ({
-        id: `acc - ${r.id} `,
+        id: `acc-${r.id}`,
         action: 'PII Record Accessed',
         item: r.typeLabel, // e.g., "Credit Card"
         time: r.lastAccessed, // e.g. "2024-03-10 10:00"
@@ -202,7 +223,7 @@ export const Dashboard: React.FC = () => {
             />
             <StatCard
               title="Security Events"
-              value={systemStats?.login_attempts?.total - systemStats?.login_attempts?.successful || 0}
+              value={(systemStats?.login_attempts?.total ?? 0) - (systemStats?.login_attempts?.successful ?? 0)}
               subtitle="Failed login attempts"
               icon={ShieldAlert}
               variant="warning"
@@ -222,7 +243,7 @@ export const Dashboard: React.FC = () => {
               As an Auditor, you have read-only access to global security logs and system-wide statistics to ensure regulatory compliance.
             </p>
             <Button asChild>
-              <a href="/audit-logs">Go to Global Audit Logs</a>
+              <Link to="/audit-logs">Go to Global Audit Logs</Link>
             </Button>
           </CardContent>
         </Card>
@@ -240,10 +261,10 @@ export const Dashboard: React.FC = () => {
           icon={Users}
           actions={
             <Button variant="outline" asChild>
-              <a href="/audit-logs" className="gap-2">
+              <Link to="/audit-logs" className="gap-2">
                 <FileSearch className="w-4 h-4" />
                 Global Audit Logs
-              </a>
+              </Link>
             </Button>
           }
         />
@@ -262,7 +283,7 @@ export const Dashboard: React.FC = () => {
           />
           <StatCard
             title="Security Alerts"
-            value={systemStats?.login_attempts?.total - systemStats?.login_attempts?.successful || 0}
+            value={(systemStats?.login_attempts?.total ?? 0) - (systemStats?.login_attempts?.successful ?? 0)}
             icon={ShieldAlert}
             variant="warning"
           />

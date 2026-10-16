@@ -15,13 +15,11 @@ from dotenv import load_dotenv
 import os
 
 env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-load_dotenv(env_path, override=True)
+load_dotenv(env_path)  # real environment variables (e.g. from the host) take precedence
 
 SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-this-in-production")
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
-
-print(f"DEBUG: JWT Handler loaded. SECRET_KEY starts with: {SECRET_KEY[:4]}...")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
