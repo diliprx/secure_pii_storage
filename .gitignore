@@ -52,3 +52,5 @@ database/
 # Uploads/Media (if you have user uploads)
 uploads/
 media/
+# Netlify CLI link state
+.netlify
