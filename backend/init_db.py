@@ -12,28 +12,25 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 load_dotenv()
 
-MYSQL_USER = os.getenv("MYSQL_USER", "root")
-MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
-MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
-MYSQL_PORT = os.getenv("MYSQL_PORT", "3306")
-MYSQL_DATABASE_PII = os.getenv("MYSQL_DATABASE_PII", "pii_db")
-MYSQL_DATABASE_KEYS = os.getenv("MYSQL_DATABASE_KEYS", "key_storage_db")
+from db.session import SERVER_URL, MYSQL_DATABASE_PII, MYSQL_DATABASE_KEYS, mysql_connect_args
 
-# Base connection (without database)
-BASE_URL = f"mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}"
+# Seed accounts. Override the passwords via env for any non-local deployment.
+ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "Admin123!")
+AUDITOR_PASSWORD = os.getenv("DEFAULT_AUDITOR_PASSWORD", "Audit123!")
+
 
 def create_databases():
     """Create databases if they don't exist"""
-    engine = create_engine(BASE_URL)
+    engine = create_engine(SERVER_URL, connect_args=mysql_connect_args())
     
     with engine.connect() as conn:
         # Create PII database
-        conn.execute(text(f"CREATE DATABASE IF NOT EXISTS {MYSQL_DATABASE_PII}"))
+        conn.execute(text(f"CREATE DATABASE IF NOT EXISTS `{MYSQL_DATABASE_PII}`"))
         conn.commit()
         print(f"[OK] Database '{MYSQL_DATABASE_PII}' created/verified")
         
         # Create Keys database
-        conn.execute(text(f"CREATE DATABASE IF NOT EXISTS {MYSQL_DATABASE_KEYS}"))
+        conn.execute(text(f"CREATE DATABASE IF NOT EXISTS `{MYSQL_DATABASE_KEYS}`"))
         conn.commit()
         print(f"[OK] Database '{MYSQL_DATABASE_KEYS}' created/verified")
     
@@ -68,26 +65,26 @@ def create_default_admin():
             admin = User(
                 email="admin@vault.com",
                 username="Admin User",
-                hashed_password=get_password_hash("Admin123!"),
+                hashed_password=get_password_hash(ADMIN_PASSWORD),
                 role=UserRole.ADMIN,
                 is_active=True
             )
             db.add(admin)
             db.commit()
-            print("[OK] Default admin user created: admin@vault.com / Admin123!")
+            print("[OK] Default admin user created: admin@vault.com (password from DEFAULT_ADMIN_PASSWORD)")
         # Check if auditor exists
         auditor = db.query(User).filter(User.email == "auditor@vault.com").first()
         if not auditor:
             auditor = User(
                 email="auditor@vault.com",
                 username="Security Auditor",
-                hashed_password=get_password_hash("Audit123!"),
+                hashed_password=get_password_hash(AUDITOR_PASSWORD),
                 role=UserRole.AUDITOR,
                 is_active=True
             )
             db.add(auditor)
             db.commit()
-            print("[OK] Default auditor user created: auditor@vault.com / Audit123!")
+            print("[OK] Default auditor user created: auditor@vault.com (password from DEFAULT_AUDITOR_PASSWORD)")
         else:
             print("[OK] Auditor user already exists")
 

@@ -1,0 +1,46 @@
+# Render Blueprint for the SECURE-VAULT backend (free tier).
+# Render dashboard -> New -> Blueprint -> pick this repo. Values marked
+# "sync: false" are prompted for on first deploy and never stored in git.
+services:
+  - type: web
+    name: piivault-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: ENVIRONMENT
+        value: production
+      # Hosted MySQL (e.g. TiDB Cloud Serverless) - TLS required
+      - key: MYSQL_SSL
+        value: "true"
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        sync: false
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE_PII
+        value: pii_db
+      - key: MYSQL_DATABASE_KEYS
+        value: key_storage_db
+      # JWT signing key - Render generates a strong random value
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "30"
+      # 64 hex chars: python -c "import secrets; print(secrets.token_hex(32))"
+      # Back it up - losing or changing it makes all stored data unreadable.
+      - key: MASTER_ENCRYPTION_KEY
+        sync: false
+      # Your frontend URL, e.g. https://piivault.netlify.app
+      - key: CORS_ORIGINS
+        sync: false
